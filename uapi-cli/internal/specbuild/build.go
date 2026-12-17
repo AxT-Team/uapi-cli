@@ -2,8 +2,10 @@ package specbuild
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/AxT-Team/uapi-cli/internal/specindex"
+	"gopkg.in/yaml.v3"
 )
 
 var contentTypePreference = []string{
@@ -24,10 +27,30 @@ var contentTypePreference = []string{
 
 const apiPrefix = "/api/v1"
 
+var nonStandardSchemaKeys = map[string]struct{}{
+	"accept":            {},
+	"codeLanguageField": {},
+	"enumCascade":       {},
+	"enumColumns":       {},
+	"enumIconMap":       {},
+	"enumIconPattern":   {},
+	"enumLabels":        {},
+	"placeholder":       {},
+	"tooltip":           {},
+}
+
 func BuildFromFile(specPath string) (*specindex.Index, error) {
+	raw, err := os.ReadFile(specPath)
+	if err != nil {
+		return nil, fmt.Errorf("read openapi: %w", err)
+	}
+	normalized, err := normalizeOpenAPIDocument(raw)
+	if err != nil {
+		return nil, fmt.Errorf("normalize openapi: %w", err)
+	}
 	loader := openapi3.NewLoader()
 	loader.IsExternalRefsAllowed = true
-	doc, err := loader.LoadFromFile(specPath)
+	doc, err := loader.LoadFromData(normalized)
 	if err != nil {
 		return nil, fmt.Errorf("load openapi: %w", err)
 	}
@@ -479,4 +502,96 @@ func normalizeOperationPath(path string) string {
 		return path
 	}
 	return apiPrefix + path
+}
+
+func normalizeOpenAPIDocument(raw []byte) ([]byte, error) {
+	var root map[string]any
+	if err := yaml.Unmarshal(raw, &root); err != nil {
+		return nil, err
+	}
+	if root == nil {
+		return raw, nil
+	}
+	if version, ok := root["openapi"].(string); ok && strings.HasPrefix(version, "3.1") {
+		root["openapi"] = "3.0.3"
+	}
+	if info, ok := root["info"].(map[string]any); ok {
+		delete(info, "summary")
+	}
+	normalizeOpenAPINode(root)
+	if paths, ok := root["paths"].(map[string]any); ok {
+		for _, pathVal := range paths {
+			pathItem, ok := pathVal.(map[string]any)
+			if !ok {
+				continue
+			}
+			for _, opVal := range pathItem {
+				op, ok := opVal.(map[string]any)
+				if !ok {
+					continue
+				}
+				stripMediaTypeDescriptions(op["requestBody"])
+				if responses, ok := op["responses"].(map[string]any); ok {
+					for _, respVal := range responses {
+						stripMediaTypeDescriptions(respVal)
+					}
+				}
+			}
+		}
+	}
+	return json.Marshal(root)
+}
+
+func stripMediaTypeDescriptions(container any) {
+	obj, ok := container.(map[string]any)
+	if !ok {
+		return
+	}
+	content, ok := obj["content"].(map[string]any)
+	if !ok {
+		return
+	}
+	for _, mtVal := range content {
+		if mt, ok := mtVal.(map[string]any); ok {
+			delete(mt, "description")
+		}
+	}
+}
+
+func normalizeOpenAPINode(node any) {
+	switch value := node.(type) {
+	case map[string]any:
+		for key := range nonStandardSchemaKeys {
+			delete(value, key)
+		}
+		if typeList, ok := value["type"].([]any); ok {
+			var primary string
+			hasNull := false
+			for _, item := range typeList {
+				text, ok := item.(string)
+				if !ok {
+					continue
+				}
+				if text == "null" {
+					hasNull = true
+				} else if primary == "" {
+					primary = text
+				}
+			}
+			if hasNull {
+				value["nullable"] = true
+			}
+			if primary == "" {
+				primary = "string"
+			}
+			value["type"] = primary
+		}
+		for _, child := range value {
+			normalizeOpenAPINode(child)
+		}
+	case []any:
+		for _, child := range value {
+			normalizeOpenAPINode(child)
+		}
+	}
 }

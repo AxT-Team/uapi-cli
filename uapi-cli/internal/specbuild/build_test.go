@@ -1,6 +1,8 @@
 package specbuild
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -87,5 +89,76 @@ func TestSchemaDigestPreservesPropertiesAndVariants(t *testing.T) {
 	}
 	if len(failure.OneOf[0].Properties) != 1 || failure.OneOf[0].Properties[0].Name != "code" {
 		t.Fatalf("variant properties = %#v", failure.OneOf[0].Properties)
+	}
+}
+
+func TestBuildFromFileNormalizesOpenAPI31AndUIExtensions(t *testing.T) {
+	spec := `{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "UApiPro REST API",
+    "summary": "OpenAPI 3.1 summary field",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/ai/models": {
+      "get": {
+        "operationId": "get-ai-models",
+        "summary": "List AI models",
+        "tags": ["AI & Models"],
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["openai"],
+              "enumLabels": {"openai": "OpenAI"}
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "description": "Non-standard media type description",
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "qq_level": {
+                      "type": ["integer", "null"]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}`
+	specPath := filepath.Join(t.TempDir(), "openapi.json")
+	if err := os.WriteFile(specPath, []byte(spec), 0o644); err != nil {
+		t.Fatalf("write spec: %v", err)
+	}
+
+	idx, err := BuildFromFile(specPath)
+	if err != nil {
+		t.Fatalf("BuildFromFile returned error: %v", err)
+	}
+	if len(idx.Operations) != 1 {
+		t.Fatalf("operation count = %d, want 1", len(idx.Operations))
+	}
+	op := idx.Operations[0]
+	if op.OperationID != "get-ai-models" || op.Path != "/api/v1/ai/models" {
+		t.Fatalf("unexpected operation: %+v", op)
+	}
+	if len(op.Responses) != 1 || op.Responses[0].Schema == nil || len(op.Responses[0].Schema.Properties) != 1 {
+		t.Fatalf("unexpected response schema: %+v", op.Responses)
+	}
+	if got := op.Responses[0].Schema.Properties[0].Schema.Type; got != "integer" {
+		t.Fatalf("nullable integer type = %q, want integer", got)
 	}
 }
