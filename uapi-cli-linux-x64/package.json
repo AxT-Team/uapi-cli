@@ -1,6 +1,6 @@
 {
   "name": "uapi-cli-linux-x64",
-  "version": "0.1.1",
+  "version": "0.1.3",
   "author": "UAPI",
   "description": "Linux x64 binary for uapi-cli",
   "type": "module",
